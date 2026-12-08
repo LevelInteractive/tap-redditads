@@ -1,19 +1,6 @@
 {
   "type": "object",
   "properties": {
-    "campaign_id": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "date": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "format": "date-time"
-    },
     "impressions": {
       "type": [
         "integer",
@@ -1336,12 +1323,6 @@
       ]
     },
     "priority": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "post_id": {
       "type": [
         "string",
         "null"
