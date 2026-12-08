@@ -1,172 +1,156 @@
-"""Stream type classes for tap-redditads."""
+"""Stream classes for tap-redditads.
+
+Entity streams (``ad_account``, ``campaigns``, ``ad_groups``, ``ads``) are
+``FULL_TABLE``: the v3 list endpoints take no modified-since filter, so the tap
+would re-read everything anyway, and a ``modified_at`` bookmark would only pretend
+otherwise. They are small (one row per entity).
+
+Report streams (``reports_by_ad``, ``reports``) are incremental on ``date``; see
+``ReportStream`` in ``client.py`` for the windowing. Report metrics are loaded as
+Reddit returns them: ``spend``, ``cpc``, ``cpv``, ``ecpm`` and the ``*_ecpa``
+metrics are in micro-currency (divide by 1,000,000), ``*_total_value`` metrics in
+hundredths (divide by 100). Stage models convert them.
+"""
 
 from __future__ import annotations
 
+import copy
 import json
 import sys
-import typing as t
-from datetime import datetime, timedelta
-import dateutil.parser
+from functools import cached_property
 from importlib import resources
+from typing import TYPE_CHECKING, Any, ClassVar
 
-from singer_sdk import typing as th  # JSON Schema typing helpers
-from tap_redditads.client import RedditAdsStream
+from tap_redditads.client import ACCOUNT_KEY, RedditAdsStream, ReportStream
 
-if sys.version_info >= (3, 9):
-    import importlib.resources as importlib_resources
+if sys.version_info >= (3, 12):
+    from typing import override
 else:
-    import importlib_resources
+    from typing_extensions import override
 
-SCHEMAS_DIR = importlib_resources.files(__package__) / "schemas"
+if TYPE_CHECKING:
+    from singer_sdk.helpers.types import Context
 
-def normalize_timestamp(ts_str):
-    # Parse the timestamp (handles both full datetime and date-only strings)
-    dt = dateutil.parser.isoparse(ts_str)
-    # Subtract one day
-    dt = dt - timedelta(days=1)
-    # Set time to start of hour
-    dt = dt.replace(minute=0, second=0, microsecond=0)
-    # Format as ISO 8601 with UTC time
-    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+SCHEMAS_DIR = resources.files("tap_redditads") / "schemas"
 
-def extract_fields_and_metrics(breakdown_columns:list[str], config_file: Path) -> list[str]:
-    """Extract metrics from post request json."""
-
-    with config_file.open() as f:
-        config_data = json.load(f)
-
-    properties = config_data.get("properties", {})
-    all_fields = list(properties.keys())
-
-    exclude_columns = [col.lower() for col in breakdown_columns + ["metrics_updated_at"]]
-
-    # Exclude breakdowns and uppercase the rest for the POST request
-    fields = [field.upper() for field in all_fields if field not in exclude_columns]
-
-    return fields
-
-class _ReportStream(RedditAdsStream):
-    """Shared base for Reddit's /reports endpoint at different breakdowns.
-
-    Reddit's /reports endpoint accepts a `breakdowns` list that controls the
-    grain of the returned rows (e.g. campaign+date vs. ad+date). Subclasses
-    only need to set `breakdown_columns`, `primary_keys`, and
-    `schema_filepath` to point at a new grain.
-    """
-
-    path = "/reports"
-    replication_key = "metrics_updated_at"
-    rest_method = "POST"
-    records_jsonpath = "$.data.metrics[*]"
-
-    # Subclasses override this to control the /reports breakdown grain.
-    breakdown_columns: t.ClassVar[list[str]] = []
-
-    def prepare_request_payload(
-        self,
-        context: Context | None,  # noqa: ARG002
-        next_page_token: Any | None,  # noqa: ARG002, ANN401
-    ) -> dict | None:
-        """Prepare the data payload for the REST API request.
-
-        By default, no payload will be sent (return None).
-
-        Args:
-            context: The stream context.
-            next_page_token: The next page index or value.
-
-        Returns:
-            A dictionary with the JSON body for a POST requests.
-        """
-
-        now = datetime.utcnow()
-        rounded_hour = now.replace(minute=0, second=0, microsecond=0)
-        end_date = rounded_hour.strftime('%Y-%m-%dT%H:00:00Z')
-
-        fields = extract_fields_and_metrics(self.breakdown_columns, self.schema_filepath)
-
-        timestamp = self.get_starting_replication_key_value(context)
-        # Metrics may take up to 6 hours to stabilize.
-
-        # replication_key is in the format YYYY-MM-DDT21:23:17.915000+00:00'
-        start_date = normalize_timestamp(timestamp)
-
-        payload = {
-            "data": {
-                "breakdowns": self.breakdown_columns,
-                "fields": fields,
-                "starts_at": start_date,
-                "ends_at": end_date,
-                "time_zone_id": "GMT"
-            }
-        }
-
-        return payload
-
-    def parse_response(self, response: requests.Response) -> Iterable[dict]:
-        data = response.json().get("data", {})
-        updated_at = data.get("metrics_updated_at")
-
-        for record in data.get("metrics", []):
-            record["metrics_updated_at"] = updated_at
-            yield record
+_NULLABLE_STRING: dict[str, Any] = {"type": ["string", "null"]}
 
 
-class ReportCampaignDateStream(_ReportStream):
-    """Define Report report broken down by Campaign and Date."""
-    name = "reports"
-    primary_keys = ["date", "campaign_id"]
-    schema_filepath = SCHEMAS_DIR / "report_by_campaign_date.json"
-    breakdown_columns: t.ClassVar[list[str]] = ["campaign_id", "date"]
+def load_schema(name: str) -> dict[str, Any]:
+    """Read ``schemas/<name>.json``."""
+    return json.loads((SCHEMAS_DIR / f"{name}.json").read_text(encoding="utf-8"))
 
 
-class ReportAdDateStream(_ReportStream):
-    """Define Report report broken down by Ad and Date."""
-    name = "reports_by_ad"
-    primary_keys = ["date", "ad_id"]
-    schema_filepath = SCHEMAS_DIR / "report_by_ad_date.json"
-    breakdown_columns: t.ClassVar[list[str]] = ["ad_id", "date"]
+def report_schema(dimensions: dict[str, dict[str, Any]], required: list[str]) -> dict[str, Any]:
+    """The shared report metrics plus a stream's own dimension columns."""
+    metrics = load_schema("report_metrics")["properties"]
+    return {
+        "type": "object",
+        "properties": {
+            ACCOUNT_KEY: {"type": ["string"]},
+            "date": {"type": ["string"], "format": "date-time"},
+            **dimensions,
+            "time_zone_id": _NULLABLE_STRING,
+            **copy.deepcopy(metrics),
+        },
+        "required": [ACCOUNT_KEY, "date", *required],
+        "additionalProperties": False,
+    }
 
-class CampaignsStream(RedditAdsStream):
-    """Define Campaigns stream."""
-    name = "campaigns"
-    path = "/campaigns"
-    primary_keys = ["id"]
-    rest_method = "GET"
-    replication_key = "modified_at"
-    schema_filepath = SCHEMAS_DIR / "campaigns.json"
-
-class AdGroupsStream(RedditAdsStream):
-    """Define Ad Groups stream."""
-    name = "ad_groups"
-    path = "/ad_groups"
-    primary_keys = ["id"]
-    rest_method = "GET"
-    replication_key = "modified_at"
-    schema_filepath = SCHEMAS_DIR / "ad_groups.json"
 
 class AdAccountStream(RedditAdsStream):
-    """Define Ad Account stream.
+    """``GET /ad_accounts/{id}``: one object, not a list."""
 
-    GET /ad_accounts/{account_id} returns the account's own record as a
-    single JSON object (not a paginated array), unlike every other stream
-    in this tap. `path=""` targets url_base directly (which already embeds
-    the account_id), and `records_jsonpath` matches the singular `data`
-    object rather than `data[*]`.
-    """
     name = "ad_account"
-    path = ""
-    primary_keys = ["id"]
-    rest_method = "GET"
-    replication_key = "modified_at"
-    schema_filepath = SCHEMAS_DIR / "ad_account.json"
+    path = "/ad_accounts/{account_id}"
+    primary_keys = ("id",)
+    replication_key = None
     records_jsonpath = "$.data"
+    schema = load_schema("ad_account")
+
+
+class CampaignsStream(RedditAdsStream):
+    """``GET /ad_accounts/{id}/campaigns``."""
+
+    name = "campaigns"
+    path = "/ad_accounts/{account_id}/campaigns"
+    primary_keys = ("id",)
+    replication_key = None
+    schema = load_schema("campaigns")
+
+
+class AdGroupsStream(RedditAdsStream):
+    """``GET /ad_accounts/{id}/ad_groups``."""
+
+    name = "ad_groups"
+    path = "/ad_accounts/{account_id}/ad_groups"
+    primary_keys = ("id",)
+    replication_key = None
+    schema = load_schema("ad_groups")
+
 
 class AdsStream(RedditAdsStream):
-    """Define Ads stream."""
+    """``GET /ad_accounts/{id}/ads`` (carries ``ad_group_id`` and ``campaign_id``)."""
+
     name = "ads"
-    path = "/ads"
-    primary_keys = ["id"]
-    rest_method = "GET"
-    replication_key = "modified_at"
-    schema_filepath = SCHEMAS_DIR / "ads.json"
+    path = "/ad_accounts/{account_id}/ads"
+    primary_keys = ("id",)
+    replication_key = None
+    schema = load_schema("ads")
+
+
+class ReportAdDateStream(ReportStream):
+    """Ad x day. The grain the manual feed and ``ad_performance_rd`` use.
+
+    Reddit returns only ``ad_id`` for this breakdown, so the tap adds the ad's
+    ``ad_group_id`` and ``campaign_id`` from the ads list of the same account
+    (read once per account per run). The data dictionary joins on both.
+    """
+
+    name = "reports_by_ad"
+    primary_keys = (ACCOUNT_KEY, "ad_id", "date")
+    breakdowns: ClassVar[tuple[str, ...]] = ("ad_id",)
+    not_requested = ReportStream.not_requested | {"ad_group_id", "campaign_id"}
+
+    @cached_property
+    @override
+    def schema(self) -> dict[str, Any]:
+        return report_schema(
+            {
+                "ad_id": {"type": ["string"]},
+                "ad_group_id": _NULLABLE_STRING,
+                "campaign_id": _NULLABLE_STRING,
+            },
+            ["ad_id"],
+        )
+
+    @override
+    def post_process(
+        self,
+        row: dict[str, Any],
+        context: Context | None = None,
+    ) -> dict[str, Any] | None:
+        processed = super().post_process(row, context)
+        if processed is None:
+            return None
+        account_id = (context or {}).get(ACCOUNT_KEY)
+        parents = self.reddit_tap.ad_parents(account_id) if account_id else {}
+        ad_group_id, campaign_id = parents.get(str(processed.get("ad_id")), (None, None))
+        processed["ad_group_id"] = ad_group_id
+        processed["campaign_id"] = campaign_id
+        if ad_group_id is None:
+            self.reddit_tap.warn_unknown_ad(account_id, processed.get("ad_id"))
+        return processed
+
+
+class ReportCampaignDateStream(ReportStream):
+    """Campaign x day. Kept for campaign-level checks; ``reports_by_ad`` sums to it."""
+
+    name = "reports"
+    primary_keys = (ACCOUNT_KEY, "campaign_id", "date")
+    breakdowns: ClassVar[tuple[str, ...]] = ("campaign_id",)
+
+    @cached_property
+    @override
+    def schema(self) -> dict[str, Any]:
+        return report_schema({"campaign_id": {"type": ["string"]}}, ["campaign_id"])

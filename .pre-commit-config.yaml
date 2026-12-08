@@ -1,47 +1,34 @@
+# Install once per clone: `uvx pre-commit install`. Runs on every commit; CI runs
+# the same ruff checks, so a clean pre-commit means a green lint job.
 ci:
   autofix_prs: true
-  autoupdate_schedule: weekly
-  autoupdate_commit_msg: 'chore: pre-commit autoupdate'
-  skip:
-  - uv-lock
+  autoupdate_schedule: monthly
 
 repos:
 - repo: https://github.com/pre-commit/pre-commit-hooks
-  rev: v5.0.0
+  rev: v6.0.0
   hooks:
   - id: check-json
-    exclude: |
-      (?x)^(
-        \.vscode/.*\.json
-      )$
   - id: check-toml
   - id: check-yaml
   - id: end-of-file-fixer
   - id: trailing-whitespace
 
 - repo: https://github.com/python-jsonschema/check-jsonschema
-  rev: 0.32.1
+  rev: 0.38.0
   hooks:
   - id: check-dependabot
   - id: check-github-workflows
   - id: check-meltano
 
 - repo: https://github.com/astral-sh/ruff-pre-commit
-  rev: v0.11.2
+  rev: v0.16.8
   hooks:
-  - id: ruff
-    args: [--fix, --exit-non-zero-on-fix, --show-fixes]
+  - id: ruff-check
+    args: [--fix, --exit-non-zero-on-fix]
   - id: ruff-format
 
-- repo: https://github.com/pre-commit/mirrors-mypy
-  rev: v1.15.0
-  hooks:
-  - id: mypy
-    additional_dependencies:
-    - types-requests
-
 - repo: https://github.com/astral-sh/uv-pre-commit
-  rev: 0.6.10
+  rev: 0.12.17
   hooks:
   - id: uv-lock
-  - id: uv-sync
