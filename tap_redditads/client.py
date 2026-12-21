@@ -48,8 +48,24 @@ DEFAULT_USER_AGENT = "tap-redditads/0.1 (engineering@level.agency)"
 DEFAULT_REQUEST_WINDOW_DAYS = 7
 #: Reddit restates conversions for the attribution window (28 days at most for clicks).
 DEFAULT_LOOKBACK_DAYS = 28
-#: Reddit serves 24 months of report data and rejects older ranges; keep a day spare.
-REPORT_HISTORY_DAYS = 729
+#: Reddit serves 24 months of report data and rejects older ranges. One day of the 730
+#: goes to the padding in ``request_bounds`` and one is spare.
+REPORT_HISTORY_DAYS = 728
+#: ``page.size`` maximum; the reporting quota counts requests, not rows.
+PAGE_SIZE = 1000
+#: Conversion ``action_sources``. The first is reported under the plain field name, the
+#: others under the field name plus the suffix.
+ACTION_SOURCES = ("WEBSITE", "APP", "PHYSICAL_STORE", "OTHER")
+ACTION_SOURCE_SUFFIXES = ("_app", "_offline", "_other")
+#: Metrics split by action source: what the manual feed splits into web/app/offline/other.
+SOURCE_SPLIT_METRICS = (
+    *(
+        f"conversion_{event}_{kind}"
+        for event in ("page_visit", "add_to_cart", "lead", "sign_up", "purchase")
+        for kind in ("clicks", "views")
+    ),
+    "conversion_purchase_total_value",
+)
 #: Reporting endpoint group quota is 60 requests a minute per app and user.
 REPORT_MIN_INTERVAL_SECONDS = 1.05
 _MAX_FIELD_NAMES_IN_ERROR = 10
@@ -59,11 +75,6 @@ def normalize_account_id(value: object) -> str:
     """``hhzq0j2vanqs`` or ``a2_hhzq0j2vanqs`` -> ``a2_hhzq0j2vanqs`` (the v3 path form)."""
     text = str(value).strip()
     return text if text.startswith(ACCOUNT_PREFIX) else f"{ACCOUNT_PREFIX}{text}"
-
-
-def to_rfc3339(value: dt.datetime) -> str:
-    """Format an aware datetime as fixed-width RFC3339 UTC (``Z`` suffix)."""
-    return value.astimezone(dt.timezone.utc).strftime(RFC3339_FORMAT)
 
 
 def parse_rfc3339(value: str) -> dt.datetime:
@@ -258,6 +269,7 @@ class ReportStream(RedditAdsStream):
     #: Schema properties that are not report fields (breakdowns, values the tap adds).
     not_requested: ClassVar[frozenset[str]] = frozenset(
         {"account_id", "date", "time_zone_id", "metrics_updated_at"}
+        | {f"{name}{suffix}" for name in SOURCE_SPLIT_METRICS for suffix in ACTION_SOURCE_SUFFIXES}
     )
 
     #: The window being requested: inclusive first and last day.
@@ -320,6 +332,14 @@ class ReportStream(RedditAdsStream):
         return (first, last) if first <= last else None
 
     @override
+    def get_url_params(
+        self,
+        context: Context | None,
+        next_page_token: Any | None,
+    ) -> dict[str, Any]:
+        return {"page.size": PAGE_SIZE, **super().get_url_params(context, next_page_token)}
+
+    @override
     def get_records(self, context: Context | None) -> Iterable[dict[str, Any]]:
         span = self.day_range(context)
         if span is None:
@@ -328,9 +348,6 @@ class ReportStream(RedditAdsStream):
         window_days = int(self.config.get("request_window_days", DEFAULT_REQUEST_WINDOW_DAYS))
         for window in day_windows(*span, window_days):
             self.window = window
-            starts_at, ends_at = self.request_bounds(context)
-            if starts_at >= ends_at:  # the window starts in the current, unfinished hour
-                continue
             self.logger.info(
                 "%s: requesting %s to %s (%s) for %s",
                 self.name,
@@ -343,21 +360,29 @@ class ReportStream(RedditAdsStream):
         self.window = None
 
     def request_bounds(self, context: Context | None) -> tuple[str, str]:
-        """``starts_at`` / ``ends_at`` for the current window, as UTC instants.
+        """``starts_at`` / ``ends_at`` for the current window, padded by a day each side.
 
-        Both are the window's local midnights in the report time zone; ``ends_at`` is
-        capped at the current hour because Reddit rejects future end times.
+        Reddit's spec calls ``time_zone_id`` "the time zone for ``ends_at`` and
+        ``starts_at``", so these are wall-clock times in that zone although the format
+        requires a ``Z``. Its time zone guide can also be read as UTC instants. Zone
+        offsets are under a day, so the padding covers every hour of the window either
+        way, and ``post_process`` drops the padding days.
+
+        ``ends_at`` is capped at the current hour, by the earlier of the two clocks,
+        because Reddit rejects future end times. That can only shorten the newest
+        days, which the lookback re-reads.
         """
         if self.window is None:
             msg = "request_bounds called outside a window"
             raise RuntimeError(msg)
         zone = self.zoneinfo(context)
         first, last = self.window
-        start = dt.datetime.combine(first, dt.time(), tzinfo=zone)
-        end = dt.datetime.combine(last + dt.timedelta(days=1), dt.time(), tzinfo=zone)
-        now_hour = dt.datetime.now(tz=dt.timezone.utc).replace(minute=0, second=0, microsecond=0)
-        end = min(end, now_hour)
-        return to_rfc3339(start), to_rfc3339(end)
+        now = dt.datetime.now(tz=dt.timezone.utc)
+        now_hour = min(now.replace(tzinfo=None), now.astimezone(zone).replace(tzinfo=None))
+        now_hour = now_hour.replace(minute=0, second=0, microsecond=0)
+        start = dt.datetime.combine(first - dt.timedelta(days=1), dt.time())
+        end = min(dt.datetime.combine(last + dt.timedelta(days=2), dt.time()), now_hour)
+        return start.strftime(RFC3339_FORMAT), end.strftime(RFC3339_FORMAT)
 
     @override
     def prepare_request_payload(
@@ -373,6 +398,10 @@ class ReportStream(RedditAdsStream):
                 "starts_at": starts_at,
                 "ends_at": ends_at,
                 "time_zone_id": self.time_zone(context),
+                "conversion_metrics": [
+                    {"conversion_field": name.upper(), "action_sources": list(ACTION_SOURCES)}
+                    for name in SOURCE_SPLIT_METRICS
+                ],
             }
         }
 

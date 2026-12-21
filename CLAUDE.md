@@ -26,34 +26,40 @@ uv run tap-redditads --about --format=markdown
 
 ## Reddit Ads API facts
 
-Sourced on 2026-12-08 from the Airbyte connector (manifest and docs), Fivetran and
-Databricks docs, and the tap's July 2026 trial load. Reddit's own docs at
-`ads-api.reddit.com/docs/v3` were not reachable from the build environment, so the
-items marked "unverified" need a live check.
+Sourced in December 2026 from the report endpoint in Reddit's OpenAPI spec (as
+republished in the npm package `@corsair-dev/redditads` 0.1.0, 2026-12-10), the docs
+mirror at `ads-api-reddit.netlify.app/docs/v3`, the Airbyte connector, and the tap's
+July 2026 trial load. `ads-api.reddit.com` itself is not reachable from the build
+environment, so the items marked "unverified" need a live check.
 
+- **Version:** v3 is due to return `410 Gone` after Q3 2027; v4 is in preview and due
+  to be stable in Q1 2027 (per estuary/connectors issue 5753). Plan the move.
 - **Reports:** `POST /ad_accounts/{id}/reports` with `data.breakdowns`, `data.fields`
   (upper case), `data.starts_at` / `data.ends_at` (hour-aligned, `ends_at` not in the
   future) and `data.time_zone_id`. Rows are in `data.metrics`, with one
-  `data.metrics_updated_at` per response. Paginated by `pagination.next_url`.
-- **Field list:** the list the July trial ran with, minus `POST_ID`. `post_id` is the
-  `GALLERY_ITEM_ID` breakdown, not a metric, and requesting it is reported to fail.
-  An unknown field fails the whole report, and the tap's error message names the
-  rejected fields.
-- **History:** 24 months; older `starts_at` is rejected (the tap clamps to 729 days).
+  `data.metrics_updated_at` per response. Paginated by `pagination.next_url`,
+  `page.size` at most 1000.
+- **Field list:** every requested field is in the spec's enum. Do not add back
+  `CONVERSION_CUSTOM_*` (the spec says selecting one returns 400; use
+  `conversion_custom_events` by name) or `POST_ID` (a breakdown). An unknown field
+  fails the whole report, and the tap's error message names the rejected fields.
+- **History:** 24 months; older `starts_at` is rejected (the tap clamps to 728 days plus
+  one of padding).
 - **Units:** money metrics in micros, `*_total_value` in hundredths.
 - **Late data:** metrics settle within about 6 hours; late conversions are applied in a
   daily refresh, so the lookback defaults to 28 days (Reddit's longest click window).
 - **Rate limits:** reporting 60 requests a minute, campaign management reads 400 a
   minute, per app and user. The tap spaces report calls about one second apart and
   honours `Retry-After`.
-- **Time zone (unverified):** the tap sends the account's IANA `time_zone_id` and
-  `starts_at`/`ends_at` at that zone's local midnights, as UTC instants. If Reddit
-  reads `starts_at` as wall-clock time in `time_zone_id`, the first hours of each
-  window would be cut; the first live run must compare a day's spend with Ads Manager.
-- **Conversion source split (not available):** no public source lists web / app /
-  offline splits of conversion metrics in v3 reports; only totals per event and
-  `APP_INSTALL_*` counts. The manual feed's `web_*` / `app_*` columns have no tap
-  equivalent.
+- **Time zone (reading unverified, handled either way):** the spec describes
+  `time_zone_id` as "the time zone for `ends_at` and `starts_at`", i.e. wall-clock
+  times, but the time zone guide can be read as UTC instants. The tap pads each window
+  by a day on both sides and drops the extra days, so whole days load under both.
+  Do not trim the padding without a live check.
+- **Conversion source split:** `data.conversion_metrics` with `action_sources`
+  (since 2026-03-11, when the manual feed's columns changed too). The spec's response
+  has `<field>_app`, `<field>_offline` and `<field>_other`; the plain field is taken to
+  be the website count, the manual feed's `web_*` (unverified: compare on a live run).
 - **Attribution windows:** not sent; the account's own setting applies.
 - **Entities:** no modified-since filter on the list endpoints, so they are full table.
 

@@ -24,6 +24,10 @@ scheduled exports) unless `report_time_zone` names another. Each run re-requests
 `lookback_days` (default 28) before the bookmark so late-attributed conversions
 land; rows are appended, so stage models keep the latest copy per key.
 
+Page visit, add to cart, lead, sign-up and purchase conversions (clicks and views) and
+purchase value are split by where they happened: the plain column is the website count,
+and `_app`, `_offline` and `_other` columns hold the rest.
+
 Report metrics come as Reddit sends them: `spend`, `cpc`, `cpv`, `ecpm` and
 `*_ecpa` in micro-currency (divide by 1,000,000), `*_total_value` in hundredths
 (divide by 100).

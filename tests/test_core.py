@@ -128,11 +128,6 @@ def _records(capsys: pytest.CaptureFixture[str], stream: str) -> list[dict[str, 
     return [m["record"] for m in out if m["type"] == "RECORD" and m["stream"] == stream]
 
 
-def _ny_midnight_utc(day: dt.date) -> str:
-    local = dt.datetime.combine(day, dt.time(), tzinfo=NY)
-    return local.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
 # --------------------------------------------------------------------------- discovery / config
 
 
@@ -228,8 +223,9 @@ def test_report_sync_uses_account_time_zone_and_adds_parent_ids(
     payload = router.report_payloads[0]["data"]
     assert payload["breakdowns"] == ["ad_id", "date"]
     assert payload["time_zone_id"] == "America/New_York"
-    assert payload["starts_at"] == _ny_midnight_utc(start)
-    assert payload["ends_at"] <= dt.datetime.now(tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:00:00Z")
+    assert payload["starts_at"] == f"{start - dt.timedelta(days=1)}T00:00:00Z"
+    # Never in the future, whether Reddit reads it as UTC or as New York time.
+    assert payload["ends_at"] <= dt.datetime.now(tz=NY).strftime("%Y-%m-%dT%H:00:00Z")
 
     records = _records(capsys, "reports_by_ad")
     assert len(records) == 2
@@ -271,7 +267,7 @@ def test_resume_rereads_lookback_and_clamps_to_history(router: Router) -> None:
     assert not any("/ad_accounts/" in p and p.endswith(ACCOUNT) for p in router.paths)
 
 
-def test_end_date_is_exclusive_and_gmt_starts_at_midnight(router: Router) -> None:
+def test_end_date_is_exclusive_and_window_is_padded_by_a_day(router: Router) -> None:
     tap = make_tap(
         start_date="2026-11-20T00:00:00Z",
         end_date="2026-11-23T00:00:00Z",
@@ -282,8 +278,8 @@ def test_end_date_is_exclusive_and_gmt_starts_at_midnight(router: Router) -> Non
     stream.sync()
     assert len(router.report_payloads) == 1
     payload = router.report_payloads[0]["data"]
-    assert payload["starts_at"] == "2026-11-20T00:00:00Z"
-    assert payload["ends_at"] == "2026-11-23T00:00:00Z"
+    assert payload["starts_at"] == "2026-11-19T00:00:00Z"
+    assert payload["ends_at"] == "2026-11-24T00:00:00Z"
     assert payload["time_zone_id"] == "GMT"
     assert payload["breakdowns"] == ["campaign_id", "date"]
 
@@ -299,10 +295,76 @@ def test_each_window_is_one_request(router: Router) -> None:
     stream.selected = True
     stream.sync()
     assert [p["data"]["starts_at"][:10] for p in router.report_payloads] == [
-        "2026-11-01",
-        "2026-11-06",
-        "2026-11-11",
+        "2026-10-31",
+        "2026-11-05",
+        "2026-11-10",
     ]
+
+
+@pytest.mark.parametrize("zone_name", ["America/Los_Angeles", "Asia/Kolkata", "Pacific/Auckland"])
+def test_bounds_cover_whole_days_as_wall_clock_or_as_utc(zone_name: str) -> None:
+    stream = cast("ReportStream", make_tap(report_time_zone=zone_name).streams["reports"])
+    zone = ZoneInfo(zone_name)
+    first, last = dt.date(2026, 10, 30), dt.date(2026, 11, 5)  # spans the US DST change
+    stream.window = (first, last)
+    starts_at, ends_at = (
+        dt.datetime.fromisoformat(value.rstrip("Z")) for value in stream.request_bounds(None)
+    )
+    day_start = dt.datetime.combine(first, dt.time(), tzinfo=zone)
+    day_end = dt.datetime.combine(last + dt.timedelta(days=1), dt.time(), tzinfo=zone)
+    for reading in (zone, dt.timezone.utc):
+        assert starts_at.replace(tzinfo=reading) <= day_start
+        assert ends_at.replace(tzinfo=reading) >= day_end
+
+
+def test_padding_days_are_not_emitted(router: Router, capsys: pytest.CaptureFixture[str]) -> None:
+    router.report_rows = [
+        {"campaign_id": "c1", "date": f"2026-11-{day}", "spend": 1} for day in range(19, 25)
+    ]
+    tap = make_tap(end_date="2026-11-23T00:00:00Z", report_time_zone="GMT")
+    stream = tap.streams["reports"]
+    stream.selected = True
+    stream.sync()
+    days = [r["date"][:10] for r in _records(capsys, "reports")]
+    assert days == ["2026-11-20", "2026-11-21", "2026-11-22"]
+
+
+def test_conversions_are_split_by_action_source(
+    router: Router, capsys: pytest.CaptureFixture[str]
+) -> None:
+    router.report_rows = [
+        {
+            "campaign_id": "c1",
+            "date": "2026-11-20",
+            "conversion_lead_clicks": 5,
+            "conversion_lead_clicks_app": 1,
+            "conversion_lead_clicks_offline": 2,
+            "conversion_lead_clicks_other": 3,
+        }
+    ]
+    tap = make_tap(end_date="2026-11-21T00:00:00Z", report_time_zone="GMT")
+    stream = cast("ReportStream", tap.streams["reports"])
+    stream.selected = True
+    stream.sync()
+    payload = router.report_payloads[0]["data"]
+    assert {
+        "conversion_field": "CONVERSION_LEAD_CLICKS",
+        "action_sources": ["WEBSITE", "APP", "PHYSICAL_STORE", "OTHER"],
+    } in payload["conversion_metrics"]
+    # The split columns come from conversion_metrics; they are not report fields.
+    assert not [f for f in payload["fields"] if f.endswith(("_APP", "_OFFLINE", "_OTHER"))]
+    (record,) = _records(capsys, "reports")
+    assert [
+        record[f"conversion_lead_clicks{suffix}"] for suffix in ("", "_app", "_offline", "_other")
+    ] == [5, 1, 2, 3]
+
+
+def test_no_field_reddit_rejects_is_requested(router: Router) -> None:
+    for name in ("reports_by_ad", "reports"):
+        fields = cast("ReportStream", make_tap().streams[name]).report_fields
+        assert not [f for f in fields if f.startswith("CONVERSION_CUSTOM_")]
+        assert not {"UPVOTES", "PACING", "VIEWABLE_IMPRESSIONS"} & set(fields)
+    assert router.paths == []
 
 
 # --------------------------------------------------------------------------- entities

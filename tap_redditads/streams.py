@@ -21,7 +21,13 @@ from functools import cached_property
 from importlib import resources
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from tap_redditads.client import ACCOUNT_KEY, RedditAdsStream, ReportStream
+from tap_redditads.client import (
+    ACCOUNT_KEY,
+    ACTION_SOURCE_SUFFIXES,
+    SOURCE_SPLIT_METRICS,
+    RedditAdsStream,
+    ReportStream,
+)
 
 if sys.version_info >= (3, 12):
     from typing import override
@@ -34,6 +40,7 @@ if TYPE_CHECKING:
 SCHEMAS_DIR = resources.files("tap_redditads") / "schemas"
 
 _NULLABLE_STRING: dict[str, Any] = {"type": ["string", "null"]}
+_NULLABLE_INTEGER: dict[str, Any] = {"type": ["integer", "null"]}
 
 
 def load_schema(name: str) -> dict[str, Any]:
@@ -42,7 +49,7 @@ def load_schema(name: str) -> dict[str, Any]:
 
 
 def report_schema(dimensions: dict[str, dict[str, Any]], required: list[str]) -> dict[str, Any]:
-    """The shared report metrics plus a stream's own dimension columns."""
+    """The shared report metrics, their action-source splits and a stream's dimensions."""
     metrics = load_schema("report_metrics")["properties"]
     return {
         "type": "object",
@@ -52,6 +59,11 @@ def report_schema(dimensions: dict[str, dict[str, Any]], required: list[str]) ->
             **dimensions,
             "time_zone_id": _NULLABLE_STRING,
             **copy.deepcopy(metrics),
+            **{
+                f"{name}{suffix}": _NULLABLE_INTEGER
+                for name in SOURCE_SPLIT_METRICS
+                for suffix in ACTION_SOURCE_SUFFIXES
+            },
         },
         "required": [ACCOUNT_KEY, "date", *required],
         "additionalProperties": False,
