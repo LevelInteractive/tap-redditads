@@ -1,9 +1,8 @@
 version: 1
-send_anonymous_usage_stats: true
+send_anonymous_usage_stats: false
 project_id: "tap-redditads"
 default_environment: test
-venv:
-  backend: uv
+requires_meltano: ">=4.0"
 environments:
 - name: test
 plugins:
@@ -17,51 +16,49 @@ plugins:
     - discover
     - about
     - stream-maps
+    - structured-logging
 
+    # Keep this settings block in sync with TapRedditAds.config_jsonschema in
+    # tap_redditads/tap.py AND with .env.example.
     settings:
-    - name: account_id
-      kind: password
-      label: Account_ID
-      description: Account ID for Reddit Ads API.
-      sensitive: true
-
     - name: client_id
-      kind: password
-      label: Client_ID
-      description: Client ID for Reddit Ads API.
+      label: Reddit app client ID
       sensitive: true
-
     - name: client_secret
-      kind: password
-      label: Client_Secret
-      description: Client Secret for Reddit Ads API.
+      label: Reddit app client secret
       sensitive: true
-
     - name: refresh_token
-      kind: password
-      label: Refresh_Token
-      description: Refresh token for Reddit Ads API.
+      label: Reddit refresh token
       sensitive: true
-
-    - name: user_agent
-      label: User_Agent
-      description: A custom User-Agent header to send with each request. Format is {{Target platform}}:{{Unique app ID}}:{{Version string}} (by /u/{{Your Reddit username}}).
-
+    - name: account_ids
+      kind: array
+      label: Ad account IDs
+      description: With or without the a2_ prefix; one partition each
     - name: start_date
       kind: date_iso8601
       label: Start Date
-      description: Initial date to start extracting data from
+    - name: end_date
+      kind: date_iso8601
+      label: End Date
+    - name: lookback_days
+      kind: integer
+    - name: request_window_days
+      kind: integer
+    - name: report_time_zone
+      kind: string
+      description: "'account' (default) or an IANA time zone such as GMT"
+    - name: user_agent
+      kind: string
+    - name: stream_maps
+      kind: object
+    - name: stream_map_config
+      kind: object
 
     settings_group_validation:
-    - [account_id, client_id, client_secret, refresh_token, user_agent]
+    - [client_id, client_secret, refresh_token, account_ids, start_date]
 
     config:
-      start_date: '2021-01-01'
-      account_id: $REDDIT_ADS_ACCOUNT_ID
-      client_id: $REDDIT_ADS_CLIENT_ID
-      client_secret: $REDDIT_ADS_CLIENT_SECRET
-      refresh_token: $REDDIT_ADS_REFRESH_TOKEN
-      user_agent: $REDDIT_ADS_USER_AGENT
+      start_date: '2026-11-01T00:00:00Z'
 
   loaders:
   - name: target-jsonl

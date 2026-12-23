@@ -1,47 +1,89 @@
 {
-    "$schema": "http://json-schema.org/draft-07/schema#",
-    "type": "object",
-    "properties": {
-      "id": {
-        "type": ["string", "null"]
-      },
-      "ad_account_id": {
-        "type": ["string", "null"]
-      },
-      "name": {
-        "type": ["string", "null"]
-      },
-      "objective": {
-        "type": ["string", "null"]
-      },
-      "funding_instrument_id": {
-        "type": ["string", "null"]
-      },
-      "effective_status": {
-        "type": ["string", "null"]
-      },
-      "configured_status": {
-        "type": ["string", "null"]
-      },
-      "goal_value": {
-        "type": ["integer", "null"]
-      },
-      "goal_type": {
-        "type": ["string", "null"]
-      },
-      "created_at": {
-        "type": ["string", "null"],
-        "format": "date-time"
-      },
-      "modified_at": {
-        "type": ["string", "null"],
-        "format": "date-time"
-      },
-      "spend_cap": {
-        "type": ["integer", "null"]
-      },
-      "app_id": {
-        "type": ["string", "null"]
-      }
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": [
+        "string"
+      ]
+    },
+    "ad_account_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "name": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "objective": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "funding_instrument_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "effective_status": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "configured_status": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "goal_value": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "goal_type": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "created_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "modified_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "spend_cap": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "app_id": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
+  },
+  "required": [
+    "id"
+  ],
+  "additionalProperties": false
 }

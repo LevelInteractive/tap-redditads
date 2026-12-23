@@ -1,36 +1,37 @@
+[build-system]
+requires = [
+    "hatchling>=1,<2",
+    "hatch-vcs>=0.5",
+]
+build-backend = "hatchling.build"
+
 [project]
 name = "tap-redditads"
-version = "0.0.1"
-description = "Singer tap for RedditAds, built with the Meltano Singer SDK."
+dynamic = ["version"]
+description = "Singer tap for the Reddit Ads API v3, built with the Meltano Singer SDK."
 readme = "README.md"
-authors = [{ name = "Ella6882", email = "ella.runciman@agilebits.com" }]
+authors = [{ name = "Level Interactive", email = "engineering@level.agency" }]
 keywords = [
     "ELT",
-    "RedditAds",
+    "Singer",
 ]
 classifiers = [
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: Apache Software License",
     "Operating System :: OS Independent",
-    "Programming Language :: Python :: 3.8",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
 ]
 license = "Apache-2.0"
 license-files = [ "LICENSE" ]
-requires-python = ">=3.8"
+requires-python = ">=3.10"
 dependencies = [
-    "singer-sdk~=0.41.0",
-    "requests~=2.32.3",
-    "python-dateutil~=2.8.2",
-]
-
-[project.optional-dependencies]
-s3 = [
-    "fs-s3fs~=1.1.1",
+    "singer-sdk~=0.54.5",
+    "requests~=2.34.0",
+    "tzdata>=2025.2",  # zoneinfo data for slim images without the system database
+    "typing-extensions>=4.5.0; python_version < '3.13'",
 ]
 
 [project.scripts]
@@ -40,29 +41,89 @@ tap-redditads = 'tap_redditads.tap:TapRedditAds.cli'
 [dependency-groups]
 dev = [
     { include-group = "test" },
+    { include-group = "lint" },
 ]
 test = [
-    "pytest>=8",
-    "pytest-github-actions-annotate-failures>=0.3",
+    "pytest>=9",
     "singer-sdk[testing]",
 ]
-
-[tool.pytest.ini_options]
-addopts = [
-    "--durations=10",
+lint = [
+    "ruff>=0.16",
 ]
+typing = [
+    "mypy>=2.1",
+    "ty>=0.0.41",
+    "types-requests",
+]
+
+[tool.hatch.version]
+fallback-version = "0.1.0.dev0"
+source = "vcs"
+
+[tool.hatch.build.targets.wheel]
+packages = ["tap_redditads"]
 
 [tool.mypy]
+enable_error_code = [
+    "ignore-without-code",
+    "redundant-expr",
+    "truthy-bool",
+]
+warn_redundant_casts = true
+warn_unreachable = true
 warn_unused_configs = true
+warn_unused_ignores = true
+
+[tool.ty.rules]
+missing-override-decorator = "error"
+unused-type-ignore-comment = "ignore"
+
+[tool.pytest]
+addopts = [
+    "-ra",
+]
+filterwarnings = [
+    "error",
+    "once:No records were available to test:UserWarning",
+    "once:Fields in transformed catalog but not in records:UserWarning",
+    # Python 3.10 reaches end of life in October 2026 and the SDK warns on every
+    # tap construction from then on. The production Meltano image still runs
+    # 3.10, so CI keeps testing it; drop this line once the image moves on.
+    "ignore::singer_sdk.helpers._compat.SingerSDKPythonEOLWarning",
+]
+log_level = "INFO"
+minversion = "9"
+strict = true
+testpaths = [
+    "tests",
+]
 
 [tool.ruff]
-target-version = "py39"
+line-length = 100
+required-version = ">=0.16.0"
+# deploy/ holds copy-to-central-repo artifacts (Airflow DAG, meltano.yml) that
+# follow that repo's style and import packages this tap does not depend on.
+extend-exclude = ["deploy"]
 
 [tool.ruff.lint]
+future-annotations = true
 ignore = [
     "COM812",  # missing-trailing-comma
+    "CPY001",  # Level taps carry no per-file copyright header; LICENSE covers the repo
 ]
 select = ["ALL"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = [
+    "S101",     # asserts are expected in pytest tests
+    "S105",     # placeholder credentials in sample config
+    "S106",     # placeholder credentials in sample config
+    "PLR2004",  # magic values are fine in assertions
+    "SLF001",   # tests may patch private members (the HTTP boundary)
+    "ANN401",   # Any is fine for canned payload helpers
+    "D103",     # test names are the documentation
+    "ARG005",   # monkeypatch lambdas must accept the patched signature
+]
 
 [tool.ruff.lint.flake8-annotations]
 allow-star-arg-any = true
@@ -70,8 +131,34 @@ allow-star-arg-any = true
 [tool.ruff.lint.pydocstyle]
 convention = "google"
 
-[build-system]
+# Tox is used to run tests and type checks across Python versions.
+[tool.tox]
 requires = [
-    "hatchling>=1,<2",
+    "tox>=4.53",
+    "tox-uv>=1.35",
 ]
-build-backend = "hatchling.build"
+env_list = [
+    "typing",
+    { product = [
+        { prefix = "3.", start = 10 },
+    ] },
+]
+
+[tool.tox.env_run_base]
+description = "run tests on Python {env_name}"
+runner = "uv-venv-lock-runner"
+pass_env = [
+    "CI",
+    "GITHUB_*",
+    "TAP_REDDITADS_*",
+]
+dependency_groups = [ "test" ]
+commands = [ [ "pytest", { replace = "posargs", default = [ "tests" ], extend = true } ] ]
+
+[tool.tox.env.typing]
+description = "type checks"
+dependency_groups = [ "test", "typing" ]
+commands = [
+    [ "mypy", { replace = "posargs", default = [ "tap_redditads", "tests" ], extend = true } ],
+    [ "ty", "check", { replace = "posargs", default = [ "tap_redditads", "tests" ], extend = true } ],
+]

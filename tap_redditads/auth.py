@@ -1,69 +1,77 @@
-"""Reddit Ads Authentication."""
+"""Reddit OAuth2 refresh-token authenticator for tap-redditads.
 
-import json
-from datetime import datetime
-from typing import Optional
-from base64 import b64encode
+Reddit issues Ads API access tokens from ``https://www.reddit.com/api/v1/access_token``
+for a long-lived refresh token (``duration=permanent`` at consent). The client ID
+and secret go in an HTTP Basic header, not the form body, and Reddit rejects token
+requests without a descriptive ``User-Agent``. ``SingletonMeta`` shares one token
+across every stream and account partition in a run.
+"""
 
-import requests
-from singer_sdk.authenticators import OAuthAuthenticator
-from singer_sdk.streams import Stream as RESTStreamBase
+from __future__ import annotations
 
-class RedditAuthenticator(OAuthAuthenticator):
-    token_endpoint = "https://www.reddit.com/api/v1/access_token"
-    auth_endpoint = "https://www.reddit.com/api/v1/authorize"
+import base64
+import sys
+from typing import Any
 
-    @property
-    def oauth_request_body(self) -> dict:
-        return {
-            "grant_type": "refresh_token",
-            "refresh_token": self.config["refresh_token"],
-        }
+from singer_sdk.authenticators import OAuthAuthenticator, SingletonMeta
 
-    @property
-    def oauth_request_headers(self) -> dict:
-        client_id = self.config["client_id"]
-        client_secret = self.config["client_secret"]
-        credentials = f"{client_id}:{client_secret}".encode()
-        basic_auth = b64encode(credentials).decode()
+if sys.version_info >= (3, 12):
+    from typing import override
+else:
+    from typing_extensions import override
 
-        return {
-            "Authorization": f"Basic {basic_auth}",
-            "User-Agent": self.config["user_agent"],
-            "Content-Type": "application/x-www-form-urlencoded"
-        }
+REDDIT_TOKEN_ENDPOINT = "https://www.reddit.com/api/v1/access_token"  # noqa: S105
 
 
-    def update_access_token(self) -> None:
-        """Update `access_token` along with: `last_refreshed` and `expires_in`."""
-        request_time = datetime.utcnow()
-        auth_request_payload = self.oauth_request_body
+class RedditAdsAuthenticator(OAuthAuthenticator, metaclass=SingletonMeta):
+    """Refresh-token grant with HTTP Basic client credentials."""
 
-        # Make the POST request with headers
-        token_response = requests.post(
-            self.token_endpoint,  # Correct endpoint for token refresh
-            headers=self.oauth_request_headers,  # Use the correct headers
-            data=auth_request_payload,  # Send the request body
-            timeout=60,
+    def __init__(
+        self,
+        *,
+        client_id: str,
+        client_secret: str,
+        refresh_token: str,
+        user_agent: str,
+        **kwargs: Any,
+    ) -> None:
+        """Build the Basic header; the rest goes to ``OAuthAuthenticator``.
+
+        Args:
+            client_id: Reddit app client ID.
+            client_secret: Reddit app client secret.
+            refresh_token: Permanent refresh token of the Reddit user with Ads access.
+            user_agent: ``User-Agent`` sent to the token endpoint.
+            **kwargs: ``auth_endpoint``, ``default_expiration``.
+        """
+        basic = base64.b64encode(f"{client_id}:{client_secret}".encode()).decode()
+        super().__init__(
+            client_id=client_id,
+            client_secret=client_secret,
+            oauth_headers={
+                "Authorization": f"Basic {basic}",
+                "User-Agent": user_agent,
+            },
+            **kwargs,
         )
+        self._refresh_token = refresh_token
 
-        try:
-            token_response.raise_for_status()
-        except requests.HTTPError as ex:
-            print(f"token response: {token_response.json()}")
-            msg = f"Failed OAuth login, response was '{token_response.json()}'. {ex}"
-            raise RuntimeError(msg) from ex
+    @override
+    @property
+    def oauth_request_body(self) -> dict[str, Any]:
+        """Form body posted to the token endpoint (credentials are in the header)."""
+        return {"grant_type": "refresh_token", "refresh_token": self._refresh_token}
 
-        self.logger.info("OAuth authorization attempt was successful.")
+    @override
+    def handle_error(self, *, content: str, status_code: int | None) -> None:
+        """Log the status only: token error bodies stay out of stdout and Airflow logs.
 
-        token_json = token_response.json()
-        self.access_token = token_json["access_token"]
-        expiration = token_json.get("expires_in", self._default_expiration)
-        self.expires_in = int(expiration) if expiration else None
-        if self.expires_in is None:
-            self.logger.debug(
-                "No expires_in received in OAuth response and no "
-                "default_expiration set. Token will be treated as if it never "
-                "expires."
-            )
-        self.last_refreshed = request_time
+        The SDK default logs up to 1000 characters of the body. Reddit's token errors
+        carry only an ``error`` code, but the rule for every Level tap is that no
+        response body reaches the logs.
+        """
+        self.logger.error(
+            "Reddit token refresh failed with HTTP %s. Check client_id, client_secret "
+            "and refresh_token (a revoked or expired refresh token returns 400/401).",
+            status_code or "unknown",
+        )
