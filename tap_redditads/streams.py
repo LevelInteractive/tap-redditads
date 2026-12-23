@@ -5,11 +5,11 @@ Entity streams (``ad_account``, ``campaigns``, ``ad_groups``, ``ads``) are
 would re-read everything anyway, and a ``modified_at`` bookmark would only pretend
 otherwise. They are small (one row per entity).
 
-Report streams (``reports_by_ad``, ``reports``) are incremental on ``date``; see
-``ReportStream`` in ``client.py`` for the windowing. Report metrics are loaded as
-Reddit returns them: ``spend``, ``cpc``, ``cpv``, ``ecpm`` and the ``*_ecpa``
-metrics are in micro-currency (divide by 1,000,000), ``*_total_value`` metrics in
-hundredths (divide by 100). Stage models convert them.
+Report streams (``reports_by_ad``, ``reports``, ``reports_by_campaign_dma``) are
+incremental on ``date``; see ``ReportStream`` in ``client.py`` for the windowing.
+Report metrics are loaded as Reddit returns them: ``spend``, ``cpc``, ``cpv``,
+``ecpm`` and the ``*_ecpa`` metrics are in micro-currency (divide by 1,000,000),
+``*_total_value`` metrics in hundredths (divide by 100). Stage models convert them.
 """
 
 from __future__ import annotations
@@ -38,6 +38,9 @@ if TYPE_CHECKING:
     from singer_sdk.helpers.types import Context
 
 SCHEMAS_DIR = resources.files("tap_redditads") / "schemas"
+
+#: ``dma`` value for delivery Reddit reports without a DMA (outside the US, or unknown).
+NO_DMA = "NONE"
 
 _NULLABLE_STRING: dict[str, Any] = {"type": ["string", "null"]}
 _NULLABLE_INTEGER: dict[str, Any] = {"type": ["integer", "null"]}
@@ -166,3 +169,36 @@ class ReportCampaignDateStream(ReportStream):
     @override
     def schema(self) -> dict[str, Any]:
         return report_schema({"campaign_id": {"type": ["string"]}}, ["campaign_id"])
+
+
+class ReportCampaignDmaDateStream(ReportStream):
+    """Campaign x DMA x day.
+
+    ``dma`` is loaded as Reddit returns it. The spec types it as a nullable string and
+    does not say whether it holds a name or a Nielsen code. It is part of the key, so
+    rows without one get ``NO_DMA``. That keeps the rows summing to ``reports``.
+    """
+
+    name = "reports_by_campaign_dma"
+    primary_keys = (ACCOUNT_KEY, "campaign_id", "dma", "date")
+    breakdowns: ClassVar[tuple[str, ...]] = ("campaign_id", "dma")
+
+    @cached_property
+    @override
+    def schema(self) -> dict[str, Any]:
+        return report_schema(
+            {"campaign_id": {"type": ["string"]}, "dma": {"type": ["string"]}},
+            ["campaign_id", "dma"],
+        )
+
+    @override
+    def post_process(
+        self,
+        row: dict[str, Any],
+        context: Context | None = None,
+    ) -> dict[str, Any] | None:
+        processed = super().post_process(row, context)
+        if processed is None:
+            return None
+        processed["dma"] = (processed.get("dma") or "").strip() or NO_DMA
+        return processed

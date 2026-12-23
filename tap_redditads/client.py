@@ -72,7 +72,7 @@ _MAX_FIELD_NAMES_IN_ERROR = 10
 
 
 def normalize_account_id(value: object) -> str:
-    """``hhzq0j2vanqs`` or ``a2_hhzq0j2vanqs`` -> ``a2_hhzq0j2vanqs`` (the v3 path form)."""
+    """``abc123example`` or ``a2_abc123example`` -> ``a2_abc123example`` (the v3 path form)."""
     text = str(value).strip()
     return text if text.startswith(ACCOUNT_PREFIX) else f"{ACCOUNT_PREFIX}{text}"
 

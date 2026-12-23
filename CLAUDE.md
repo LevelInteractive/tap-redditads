@@ -11,8 +11,8 @@ rebuilt in December 2026 on the conventions of `LevelInteractive/tap-template` (
 | `tap_redditads/tap.py` | `TapRedditAds`: config schema, streams, per-run caches of account time zones and ad parents |
 | `tap_redditads/auth.py` | `RedditAdsAuthenticator`: refresh-token grant, Basic client credentials, no response body in logs |
 | `tap_redditads/client.py` | `RedditAdsStream` (host, account partitions, `next_url` paginator, backoff, report throttle, error messages) and `ReportStream` (day windows, lookback, history clamp, time zone) |
-| `tap_redditads/streams.py` | Entity streams and the two report grains |
-| `tap_redditads/schemas/` | Entity schemas and `report_metrics.json`, shared by both report streams |
+| `tap_redditads/streams.py` | Entity streams and the three report grains |
+| `tap_redditads/schemas/` | Entity schemas and `report_metrics.json`, shared by the report streams |
 | `tests/test_core.py` | Offline tests (HTTP mocked at `RESTStream._request`); SDK suite gated on `TAP_REDDITADS_REFRESH_TOKEN` |
 
 ## Gates (run before every commit)
@@ -45,6 +45,10 @@ environment, so the items marked "unverified" need a live check.
   fails the whole report, and the tap's error message names the rejected fields.
 - **History:** 24 months; older `starts_at` is rejected (the tap clamps to 728 days plus
   one of padding).
+- **DMA (unverified live):** breakdown `DMA` (alias `METRO`) works with `CAMPAIGN_ID` and
+  `DATE`, but not with `KEYWORD`, `COMMUNITY`, `INTEREST` or `LANGUAGE`; at most 3
+  breakdowns in all. The row's `dma` is a nullable string, and the spec does not say
+  whether it is a name or a code. Null becomes `NONE` because `dma` is in the key.
 - **Units:** money metrics in micros, `*_total_value` in hundredths.
 - **Late data:** metrics settle within about 6 hours; late conversions are applied in a
   daily refresh, so the lookback defaults to 28 days (Reddit's longest click window).

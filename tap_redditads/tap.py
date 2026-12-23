@@ -127,6 +127,7 @@ class TapRedditAds(Tap):
             streams.AdsStream(self),
             streams.ReportAdDateStream(self),
             streams.ReportCampaignDateStream(self),
+            streams.ReportCampaignDmaDateStream(self),
         ]
 
     def account_time_zone(self, account_id: str) -> str | None:

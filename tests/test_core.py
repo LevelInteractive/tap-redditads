@@ -35,12 +35,12 @@ from tap_redditads.client import (
 )
 from tap_redditads.tap import TapRedditAds
 
-ACCOUNT = "a2_hhzq0j2vanqs"
+ACCOUNT = "a2_abc123example"
 SAMPLE_CONFIG: dict[str, Any] = {
     "client_id": "test-client",
     "client_secret": "test-secret",
     "refresh_token": "test-refresh",
-    "account_ids": ["hhzq0j2vanqs"],
+    "account_ids": ["abc123example"],
     "start_date": "2026-11-20T00:00:00Z",
 }
 NY = ZoneInfo("America/New_York")
@@ -60,7 +60,7 @@ def _response(payload: Any, status: int = 200) -> Mock:
     )
 
 
-AD_ACCOUNT = {"data": {"id": ACCOUNT, "name": "COUNTRY_Financial_", "time_zone_id": NY.key}}
+AD_ACCOUNT = {"data": {"id": ACCOUNT, "name": "Example Account", "time_zone_id": NY.key}}
 ADS_PAGE_1 = {
     "data": [{"id": "111", "ad_group_id": "g1", "campaign_id": "c1", "ad_account_id": ACCOUNT}],
     "pagination": {
@@ -131,7 +131,7 @@ def _records(capsys: pytest.CaptureFixture[str], stream: str) -> list[dict[str, 
 # --------------------------------------------------------------------------- discovery / config
 
 
-def test_discovery_lists_six_streams_with_keys() -> None:
+def test_discovery_lists_seven_streams_with_keys() -> None:
     tap = make_tap()
     assert set(tap.streams) == {
         "ad_account",
@@ -140,6 +140,7 @@ def test_discovery_lists_six_streams_with_keys() -> None:
         "ads",
         "reports_by_ad",
         "reports",
+        "reports_by_campaign_dma",
     }
     assert list(tap.streams["reports_by_ad"].primary_keys) == ["account_id", "ad_id", "date"]
     assert tap.streams["reports_by_ad"].replication_key == "date"
@@ -157,7 +158,7 @@ def test_credentials_are_secret_and_api_host_is_fixed() -> None:
 
 def test_report_schemas_do_not_request_post_id() -> None:
     tap = make_tap()
-    for name in ("reports_by_ad", "reports"):
+    for name in ("reports_by_ad", "reports", "reports_by_campaign_dma"):
         stream = cast("ReportStream", tap.streams[name])
         assert "post_id" not in stream.schema["properties"]
         assert stream.schema["additionalProperties"] is False
@@ -170,12 +171,12 @@ def test_report_schemas_do_not_request_post_id() -> None:
 
 
 def test_account_ids_are_normalised_and_deduplicated() -> None:
-    assert normalize_account_id("hhzq0j2vanqs") == ACCOUNT
+    assert normalize_account_id("abc123example") == ACCOUNT
     assert normalize_account_id(ACCOUNT) == ACCOUNT
-    tap = make_tap(account_ids=["hhzq0j2vanqs", ACCOUNT, "kh5px5f2"])
+    tap = make_tap(account_ids=["abc123example", ACCOUNT, "def456example"])
     assert tap.streams["ads"].partitions == [
         {"account_id": ACCOUNT},
-        {"account_id": "a2_kh5px5f2"},
+        {"account_id": "a2_def456example"},
     ]
 
 
@@ -329,6 +330,28 @@ def test_padding_days_are_not_emitted(router: Router, capsys: pytest.CaptureFixt
     assert days == ["2026-11-20", "2026-11-21", "2026-11-22"]
 
 
+def test_dma_report_keeps_rows_without_a_dma(
+    router: Router, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base = {"campaign_id": "c1", "date": "2026-11-20", "impressions": 1}
+    router.report_rows = [
+        {**base, "dma": "New York, NY"},
+        {**base, "dma": 501},
+        {**base, "dma": None},
+        {**base, "campaign_id": "c2"},
+    ]
+    tap = make_tap(end_date="2026-11-21T00:00:00Z", report_time_zone="GMT")
+    stream = cast("ReportStream", tap.streams["reports_by_campaign_dma"])
+    stream.selected = True
+    stream.sync()
+    payload = router.report_payloads[0]["data"]
+    assert payload["breakdowns"] == ["campaign_id", "dma", "date"]
+    assert "DMA" not in payload["fields"]
+    records = _records(capsys, "reports_by_campaign_dma")
+    assert [r["dma"] for r in records] == ["New York, NY", "501", "NONE", "NONE"]
+    assert list(stream.primary_keys) == ["account_id", "campaign_id", "dma", "date"]
+
+
 def test_conversions_are_split_by_action_source(
     router: Router, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -360,7 +383,7 @@ def test_conversions_are_split_by_action_source(
 
 
 def test_no_field_reddit_rejects_is_requested(router: Router) -> None:
-    for name in ("reports_by_ad", "reports"):
+    for name in ("reports_by_ad", "reports", "reports_by_campaign_dma"):
         fields = cast("ReportStream", make_tap().streams[name]).report_fields
         assert not [f for f in fields if f.startswith("CONVERSION_CUSTOM_")]
         assert not {"UPVOTES", "PACING", "VIEWABLE_IMPRESSIONS"} & set(fields)
@@ -377,7 +400,7 @@ def test_ad_account_reads_single_object(capsys: pytest.CaptureFixture[str]) -> N
     stream.selected = True
     stream.sync()
     records = _records(capsys, "ad_account")
-    assert records == [{"id": ACCOUNT, "name": "COUNTRY_Financial_", "time_zone_id": NY.key}]
+    assert records == [{"id": ACCOUNT, "name": "Example Account", "time_zone_id": NY.key}]
 
 
 # --------------------------------------------------------------------------- auth and errors

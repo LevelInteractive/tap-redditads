@@ -14,10 +14,15 @@ the [Meltano Singer SDK](https://sdk.meltano.com) and run from
 | `ads` | `GET /ad_accounts/{id}/ads` | `id` | full table |
 | `reports_by_ad` | `POST /ad_accounts/{id}/reports`, breakdowns `ad_id, date` | `account_id, ad_id, date` | incremental on `date` |
 | `reports` | `POST /ad_accounts/{id}/reports`, breakdowns `campaign_id, date` | `account_id, campaign_id, date` | incremental on `date` |
+| `reports_by_campaign_dma` | `POST /ad_accounts/{id}/reports`, breakdowns `campaign_id, dma, date` | `account_id, campaign_id, dma, date` | incremental on `date` |
 
 Every stream is partitioned by ad account (`account_ids`). Report rows carry
 `account_id`, `time_zone_id` and Reddit's `metrics_updated_at`; `reports_by_ad` rows
 also carry the ad's `ad_group_id` and `campaign_id`, looked up from the ads list.
+
+`reports_by_campaign_dma` splits each campaign's day by US Designated Market Area. `dma`
+is Reddit's own value; delivery without one (outside the US, or unknown) is loaded as
+`NONE`. Reach and frequency are per DMA and cannot be summed.
 
 Report days are cut in each ad account's own time zone (as in Ads Manager and its
 scheduled exports) unless `report_time_zone` names another. Each run re-requests
